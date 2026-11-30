@@ -27,6 +27,7 @@ struct Archivo{
     int tamano; //en KB
     int base; // donde parte en disco
     int cantidad_bloques;
+    int activo; //1 si existe, 0 si fue eliminado
 };
 
 struct Disco{

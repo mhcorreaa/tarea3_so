@@ -173,6 +173,119 @@ static int verificar(int argc, char *argv[], struct Parametros *p){
     return 1;
 }
 
+static int inicializarDisco(struct Disco *d, const struct Parametros *p){ //deja todos los bloques libres y reserva espacio para los archivos
+
+    d->tamano = p->tamano_disco_mb;
+    d->tamano_bloques = p->tamano_bloque_kb;
+    d->nro_bloques = p->nro_bloques;
+    d->metodo_asignacion = p->metodo;
+    d->num_libres = p->nro_bloques;
+    d->archivos_creados = 0;
+
+    //cada archivo usa minimo un bloque asi que nunca habran mas archivos que bloques
+    d->cantidad_archivos_disp = p->nro_bloques;
+
+    d->bloque = malloc(sizeof(struct Bloque) * d->nro_bloques);
+
+    if (d->bloque == NULL){
+
+        fprintf(stderr, "Error: no se pudo reservar memoria para los bloques\n");
+        return 0;
+    }
+
+    d->archivo = malloc(sizeof(struct Archivo) * d->cantidad_archivos_disp);
+
+    if (d->archivo == NULL){
+
+        fprintf(stderr, "Error: no se pudo reservar memoria para los archivos\n");
+        free(d->bloque);
+        return 0;
+    }
+
+    for (int i = 0; i < d->nro_bloques; i++){
+
+        d->bloque[i].id = i;
+        d->bloque[i].estado = libre;
+        d->bloque[i].id_sig_bloque = -1;
+        d->bloque[i].tabla_index = NULL;
+        d->bloque[i].cantidad_index = 0;
+    }
+
+    for (int i = 0; i < d->cantidad_archivos_disp; i++){
+
+        d->archivo[i].id = i;
+        d->archivo[i].tamano = 0;
+        d->archivo[i].base = -1;
+        d->archivo[i].cantidad_bloques = 0;
+        d->archivo[i].activo = 0;
+    }
+
+    return 1;
+}
+
+static void inicializarEstadisticas(struct Estadisticas *e){
+
+    e->archivos_eliminados = 0;
+    e->accesos_totales = 0;
+    e->consultas = 0;
+
+    e->suma_fragmentacion = 0.0;
+    e->max_fragmentacion = 0.0;
+    e->muestras_fragmentacion = 0;
+}
+
+static void liberarDisco(struct Disco *d){ //libera la memoria usada al terminar
+
+    for (int i = 0; i < d->nro_bloques; i++){
+
+        free(d->bloque[i].tabla_index); //solo tiene algo en los bloques indice
+    }
+
+    free(d->bloque);
+    free(d->archivo);
+}
+
+static int asignarContigua(struct Disco *d, int cantidad){ //busca el primer hueco libre donde quepa el archivo (first fit)
+
+    int inicio = -1;
+    int seguidos = 0;
+
+    for (int i = 0; i < d->nro_bloques; i++){
+
+        if (d->bloque[i].estado == ocupado){
+
+            seguidos = 0; //se corta el hueco
+            continue;
+        }
+
+        if (seguidos == 0) inicio = i;
+        seguidos++;
+
+        if (seguidos == cantidad){
+
+            for (int j = inicio; j < inicio + cantidad; j++){
+
+                d->bloque[j].estado = ocupado;
+            }
+
+            d->num_libres -= cantidad;
+            return inicio; //primer bloque del archivo
+        }
+    }
+
+    return -1; //no hay hueco del tamano necesario
+}
+
+static void liberarContigua(struct Disco *d, const struct Archivo *a){ //libera desde la base los bloques seguidos del archivo
+
+    for (int i = a->base; i < a->base + a->cantidad_bloques; i++){
+
+        d->bloque[i].estado = libre;
+    }
+
+    d->num_libres += a->cantidad_bloques;
+}
+
 int main(int argc, char *argv[]){
 
     struct Parametros p;
@@ -183,7 +296,24 @@ int main(int argc, char *argv[]){
 
     printf("Parametros ingresados exitosamente\n");
 
-    // falta inicializar los struct ingresando los datos segun el metodo que se use
+    struct Disco disco;
+    struct Estadisticas est;
+
+    if (!inicializarDisco(&disco, &p)){
+        return 1;
+    }
+
+    inicializarEstadisticas(&est);
+
+    const char *metodos[3] = {"contigua", "enlazada", "indexada"};
+
+    printf("Disco de %d MB dividido en %d bloques de %d KB\n", disco.tamano, disco.nro_bloques, disco.tamano_bloques);
+    printf("Metodo de asignacion: %s\n", metodos[disco.metodo_asignacion]);
+    printf("Archivos entre %d KB y %d KB\n", p.rango_min_kb, p.rango_max_kb);
+
+    // falta la simulacion
+
+    liberarDisco(&disco);
 
     return 0;
 }

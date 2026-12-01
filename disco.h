@@ -37,7 +37,7 @@ struct Disco{
     int nro_bloques;
     int metodo_asignacion;
     int num_libres; //cantidad de bloques libres
-    int cantidad_archivos_disp;
+    int cantidad_archivos_disp; //cantidad de archivos que pueden existir en el disco
 
     struct Bloque *bloque;
     struct Archivo *archivo; 

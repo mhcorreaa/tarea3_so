@@ -286,6 +286,324 @@ static void liberarContigua(struct Disco *d, const struct Archivo *a){ //libera 
     d->num_libres += a->cantidad_bloques;
 }
 
+static int asignarEnlazada(struct Disco *d, int cantidad){ //toma bloques libres en cualquier parte y los encadena con punteros
+
+    if (d->num_libres < cantidad) return -1; //no hay bloques suficientes
+
+    int primero = -1;
+    int anterior = -1;
+    int asignados = 0;
+
+    for (int i = 0; i < d->nro_bloques && asignados < cantidad; i++){
+
+        if (d->bloque[i].estado == ocupado) continue;
+
+        d->bloque[i].estado = ocupado;
+        d->bloque[i].id_sig_bloque = -1; //por ahora es el ultimo de la cadena
+
+        if (anterior == -1){
+
+            primero = i;
+        }
+        else{
+
+            d->bloque[anterior].id_sig_bloque = i; //el bloque anterior apunta a este
+        }
+
+        anterior = i;
+        asignados++;
+    }
+
+    d->num_libres -= cantidad;
+    return primero; //el archivo se recorre desde aqui
+}
+
+static void liberarEnlazada(struct Disco *d, const struct Archivo *a){ //recorre la cadena desde la base liberando cada bloque
+
+    int actual = a->base;
+
+    while (actual != -1){
+
+        int siguiente = d->bloque[actual].id_sig_bloque;
+
+        d->bloque[actual].estado = libre;
+        d->bloque[actual].id_sig_bloque = -1;
+
+        actual = siguiente;
+    }
+
+    d->num_libres += a->cantidad_bloques;
+}
+
+static int asignarIndexada(struct Disco *d, int cantidad){ //un bloque indice guarda los punteros a los bloques de datos
+
+    if (d->num_libres < cantidad) return -1; //no hay bloques suficientes
+
+    int datos = cantidad - 1; //el primero es el bloque indice
+
+    int *tabla = malloc(sizeof(int) * datos);
+
+    if (tabla == NULL){
+
+        fprintf(stderr, "Error: no se pudo reservar memoria para la tabla indice\n");
+        return -1;
+    }
+
+    int indice = -1;
+    int asignados = 0;
+
+    for (int i = 0; i < d->nro_bloques && asignados < datos; i++){
+
+        if (d->bloque[i].estado == ocupado) continue;
+
+        d->bloque[i].estado = ocupado;
+
+        if (indice == -1){
+
+            indice = i; //el primer libre queda como bloque indice
+            continue;
+        }
+
+        tabla[asignados] = i; //se guarda el puntero al bloque de datos
+        asignados++;
+    }
+
+    d->bloque[indice].tabla_index = tabla;
+    d->bloque[indice].cantidad_index = datos;
+
+    d->num_libres -= cantidad;
+    return indice; //el archivo se encuentra a partir de su bloque indice
+}
+
+static void liberarIndexada(struct Disco *d, const struct Archivo *a){ //libera los bloques de datos de la tabla y despues el indice
+
+    struct Bloque *indice = &d->bloque[a->base];
+
+    for (int i = 0; i < indice->cantidad_index; i++){
+
+        d->bloque[indice->tabla_index[i]].estado = libre;
+    }
+
+    free(indice->tabla_index);
+    indice->tabla_index = NULL;
+    indice->cantidad_index = 0;
+    indice->estado = libre;
+
+    d->num_libres += a->cantidad_bloques;
+}
+
+#define creado 1
+#define sin_espacio 0
+#define fragmentado -1
+
+static int crearArchivo(struct Disco *d, const struct Parametros *p){ //crea un archivo de tamano aleatorio y le asigna bloques segun el metodo
+
+    int tam = p->rango_min_kb + rand() % (p->rango_max_kb - p->rango_min_kb + 1);
+    int cantidad = (int)bloquesNecesarios(tam, d->tamano_bloques, d->metodo_asignacion);
+
+    if (d->num_libres < cantidad){
+
+        printf("No hay espacio para un archivo de %d KB (necesita %d bloques y quedan %d libres)\n", tam, cantidad, d->num_libres);
+        return sin_espacio;
+    }
+
+    int base = -1;
+
+    if (d->metodo_asignacion == contigua) base = asignarContigua(d, cantidad);
+    else if (d->metodo_asignacion == enlazada) base = asignarEnlazada(d, cantidad);
+    else base = asignarIndexada(d, cantidad);
+
+    if (base == -1){
+
+        if (d->metodo_asignacion == contigua){ //hay bloques libres pero ningun hueco seguido alcanza
+
+            printf("No se pudo asignar un archivo de %d KB: hay %d bloques libres pero ningun hueco de %d seguidos (fragmentacion externa)\n", tam, d->num_libres, cantidad);
+            return fragmentado;
+        }
+
+        return sin_espacio; //solo pasa si fallo la memoria de la tabla indice
+    }
+
+    //busca un espacio desocupado en el arreglo de archivos, siempre hay porque cada archivo usa minimo un bloque
+    int pos = 0;
+    while (d->archivo[pos].activo) pos++;
+
+    struct Archivo *a = &d->archivo[pos];
+
+    a->id = d->archivos_creados; //id unico aunque se reutilice la posicion
+    a->tamano = tam;
+    a->base = base;
+    a->cantidad_bloques = cantidad;
+    a->activo = 1;
+
+    d->archivos_creados++;
+
+    printf("Archivo %d creado: %d KB, %d bloques, base en el bloque %d\n", a->id, a->tamano, a->cantidad_bloques, a->base);
+    return creado;
+}
+
+static int eliminarArchivo(struct Disco *d, struct Estadisticas *e){ //elimina un archivo activo al azar y libera sus bloques
+
+    int activos = 0;
+
+    for (int i = 0; i < d->cantidad_archivos_disp; i++){
+
+        if (d->archivo[i].activo) activos++;
+    }
+
+    if (activos == 0){
+
+        printf("No hay archivos para eliminar\n");
+        return 0;
+    }
+
+    int elegido = rand() % activos; //el n-esimo archivo activo
+    int pos = -1;
+
+    for (int i = 0; i < d->cantidad_archivos_disp; i++){
+
+        if (!d->archivo[i].activo) continue;
+
+        if (elegido == 0){
+
+            pos = i;
+            break;
+        }
+
+        elegido--;
+    }
+
+    struct Archivo *a = &d->archivo[pos];
+
+    if (d->metodo_asignacion == contigua) liberarContigua(d, a);
+    else if (d->metodo_asignacion == enlazada) liberarEnlazada(d, a);
+    else liberarIndexada(d, a);
+
+    a->activo = 0;
+    e->archivos_eliminados++;
+
+    printf("Archivo %d eliminado: se liberaron %d bloques (libres: %d)\n", a->id, a->cantidad_bloques, d->num_libres);
+    return 1;
+}
+
+static int accederPosicion(struct Disco *d, struct Estadisticas *e){ //busca el bloque fisico de una posicion logica de un archivo al azar
+
+    int activos = 0;
+
+    for (int i = 0; i < d->cantidad_archivos_disp; i++){
+
+        if (d->archivo[i].activo) activos++;
+    }
+
+    if (activos == 0){
+
+        printf("No hay archivos para acceder\n");
+        return 0;
+    }
+
+    int elegido = rand() % activos;
+    int pos = -1;
+
+    for (int i = 0; i < d->cantidad_archivos_disp; i++){
+
+        if (!d->archivo[i].activo) continue;
+
+        if (elegido == 0){
+
+            pos = i;
+            break;
+        }
+
+        elegido--;
+    }
+
+    struct Archivo *a = &d->archivo[pos];
+
+    long long bytes_archivo = (long long)a->tamano * 1024LL;
+    long long bytes_bloque = (long long)d->tamano_bloques * 1024LL;
+
+    long long posicion = ((long long)rand() * RAND_MAX + rand()) % bytes_archivo; //byte logico dentro del archivo
+
+    int logico = 0;   //numero de bloque dentro del archivo
+    int fisico = -1;  //bloque real en el disco
+    int accesos = 0;
+
+    if (d->metodo_asignacion == contigua){
+
+        //los bloques estan seguidos asi que se calcula directo desde la base
+        logico = (int)(posicion / bytes_bloque);
+        fisico = a->base + logico;
+        accesos = 1;
+    }
+    else if (d->metodo_asignacion == enlazada){
+
+        //cada bloque pierde 4B por el puntero, hay que recorrer la cadena desde el inicio
+        logico = (int)(posicion / (bytes_bloque - tamano_puntero));
+        fisico = a->base;
+        accesos = 1;
+
+        for (int i = 0; i < logico; i++){
+
+            fisico = d->bloque[fisico].id_sig_bloque;
+            accesos++;
+        }
+    }
+    else{
+
+        //se lee el bloque indice y desde la tabla se salta al bloque de datos
+        logico = (int)(posicion / bytes_bloque);
+        fisico = d->bloque[a->base].tabla_index[logico];
+        accesos = 2;
+    }
+
+    e->accesos_totales += accesos;
+    e->consultas++;
+
+    printf("Acceso al archivo %d en la posicion %lld B (bloque logico %d): bloque fisico %d, %d acceso(s)\n",
+        a->id, posicion, logico, fisico, accesos);
+
+    return 1;
+}
+
+static double medirFragmentacion(struct Disco *d, struct Estadisticas *e){ //porcentaje de espacio libre que queda fuera del hueco mas grande
+
+    int huecos = 0;
+    int mayor = 0;
+    int actual = 0;
+
+    for (int i = 0; i < d->nro_bloques; i++){
+
+        if (d->bloque[i].estado == libre){
+
+            if (actual == 0) huecos++; //empieza un hueco nuevo
+            actual++;
+
+            if (actual > mayor) mayor = actual;
+        }
+        else{
+
+            actual = 0;
+        }
+    }
+
+    double frag = 0.0;
+
+    if (d->num_libres > 0){
+
+        frag = (double)(d->num_libres - mayor) / d->num_libres * 100.0;
+    }
+
+    e->suma_fragmentacion += frag;
+    e->muestras_fragmentacion++;
+
+    if (frag > e->max_fragmentacion) e->max_fragmentacion = frag;
+
+    printf("Fragmentacion externa: %.2f%% (%d huecos libres, el mayor de %d bloques, %d libres en total)\n",
+        frag, huecos, mayor, d->num_libres);
+
+    return frag;
+}
+
 int main(int argc, char *argv[]){
 
     struct Parametros p;

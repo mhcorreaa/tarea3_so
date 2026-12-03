@@ -5,6 +5,9 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
 
 #define MAX_BLOQUES 1048576 //evitar excesos
 
@@ -604,6 +607,173 @@ static double medirFragmentacion(struct Disco *d, struct Estadisticas *e){ //por
     return frag;
 }
 
+//datos compartidos entre los hilos, se protegen con el mutex
+
+static struct Disco disco;
+static struct Estadisticas est;
+static struct Parametros param;
+
+static pthread_mutex_t candado = PTHREAD_MUTEX_INITIALIZER;
+
+static int fin = 0;           //1 cuando la simulacion debe terminar
+static int motivo = creado;   //por que termino (sin_espacio o fragmentado)
+static time_t inicio;         //para mostrar el segundo en que pasa cada evento
+
+static int seguir(void){ //revisa con el mutex si la simulacion sigue
+
+    pthread_mutex_lock(&candado);
+    int sigue = !fin;
+    pthread_mutex_unlock(&candado);
+
+    return sigue;
+}
+
+static int esperar(int segundos){ //duerme de a un segundo para salir apenas termine la simulacion
+
+    for (int i = 0; i < segundos; i++){
+
+        if (!seguir()) return 0;
+        sleep(1);
+    }
+
+    return seguir();
+}
+
+static void *hiloCreador(void *arg){ //crea un archivo cada 2 segundos desde el inicio
+
+    (void)arg;
+
+    while (1){
+
+        pthread_mutex_lock(&candado);
+
+        if (fin){
+
+            pthread_mutex_unlock(&candado);
+            break;
+        }
+
+        printf("\n[%lds] ", (long)(time(NULL) - inicio));
+        int r = crearArchivo(&disco, &param);
+        medirFragmentacion(&disco, &est);
+
+        if (r != creado){ //no se pudo crear, se termina todo
+
+            fin = 1;
+            motivo = r;
+        }
+
+        pthread_mutex_unlock(&candado);
+
+        if (!esperar(2)) break;
+    }
+
+    return NULL;
+}
+
+static void *hiloEliminador(void *arg){ //despues de 30 segundos elimina un archivo cada 5 segundos
+
+    (void)arg;
+
+    if (!esperar(30)) return NULL;
+
+    while (1){
+
+        pthread_mutex_lock(&candado);
+
+        if (fin){
+
+            pthread_mutex_unlock(&candado);
+            break;
+        }
+
+        printf("\n[%lds] ", (long)(time(NULL) - inicio));
+        eliminarArchivo(&disco, &est);
+        medirFragmentacion(&disco, &est);
+
+        pthread_mutex_unlock(&candado);
+
+        if (!esperar(5)) break;
+    }
+
+    return NULL;
+}
+
+static void *hiloAccesos(void *arg){ //despues de 30 segundos accede a una posicion logica cada 5 segundos
+
+    (void)arg;
+
+    if (!esperar(30)) return NULL;
+
+    while (1){
+
+        pthread_mutex_lock(&candado);
+
+        if (fin){
+
+            pthread_mutex_unlock(&candado);
+            break;
+        }
+
+        printf("\n[%lds] ", (long)(time(NULL) - inicio));
+        accederPosicion(&disco, &est);
+
+        pthread_mutex_unlock(&candado);
+
+        if (!esperar(5)) break;
+    }
+
+    return NULL;
+}
+
+static void mostrarEstadisticas(struct Disco *d, struct Estadisticas *e){ //resumen al terminar la simulacion
+
+    int ocupados = d->nro_bloques - d->num_libres;
+    int activos = d->archivos_creados - e->archivos_eliminados;
+
+    long long datos_kb = 0; //lo que realmente pesan los archivos que quedaron
+
+    for (int i = 0; i < d->cantidad_archivos_disp; i++){
+
+        if (d->archivo[i].activo) datos_kb += d->archivo[i].tamano;
+    }
+
+    long long ocupado_kb = (long long)ocupados * d->tamano_bloques;
+
+    printf("\n========== Estadisticas finales ==========\n");
+
+    if (motivo == fragmentado) printf("Motivo de termino: fragmentacion externa (no hay hueco contiguo suficiente)\n");
+    else printf("Motivo de termino: no queda espacio suficiente en el disco\n");
+
+    printf("Tiempo de simulacion: %ld s\n", (long)(time(NULL) - inicio));
+
+    printf("\n-- Utilizacion del disco --\n");
+    printf("Bloques totales: %d de %d KB\n", d->nro_bloques, d->tamano_bloques);
+    printf("Bloques ocupados: %d (%.2f%%)\n", ocupados, (double)ocupados / d->nro_bloques * 100.0);
+    printf("Bloques libres: %d (%.2f%%)\n", d->num_libres, (double)d->num_libres / d->nro_bloques * 100.0);
+    printf("Datos de archivos: %lld KB en %lld KB ocupados\n", datos_kb, ocupado_kb); //la diferencia son punteros, indices y espacio sin usar del ultimo bloque
+
+    printf("\n-- Archivos --\n");
+    printf("Archivos creados: %d\n", d->archivos_creados);
+    printf("Archivos eliminados: %d\n", e->archivos_eliminados);
+    printf("Archivos en disco al final: %d\n", activos);
+
+    printf("\n-- Fragmentacion externa --\n");
+    printf("Final: ");
+    medirFragmentacion(d, e); //ultima medicion, tambien entra al promedio
+    printf("Promedio: %.2f%% (%d mediciones)\n", e->suma_fragmentacion / e->muestras_fragmentacion, e->muestras_fragmentacion);
+    printf("Maxima: %.2f%%\n", e->max_fragmentacion);
+
+    printf("\n-- Accesos a posiciones logicas --\n");
+    printf("Consultas realizadas: %d\n", e->consultas);
+    printf("Accesos totales: %d\n", e->accesos_totales);
+
+    if (e->consultas > 0) printf("Promedio de accesos por consulta: %.2f\n", (double)e->accesos_totales / e->consultas);
+    else printf("Promedio de accesos por consulta: no hubo consultas (la simulacion termino antes de los 30 s)\n");
+
+    printf("==========================================\n");
+}
+
 int main(int argc, char *argv[]){
 
     struct Parametros p;
@@ -614,22 +784,39 @@ int main(int argc, char *argv[]){
 
     printf("Parametros ingresados exitosamente\n");
 
-    struct Disco disco;
-    struct Estadisticas est;
+    param = p;
 
-    if (!inicializarDisco(&disco, &p)){
+    if (!inicializarDisco(&disco, &param)){
         return 1;
     }
 
     inicializarEstadisticas(&est);
+    srand((unsigned)time(NULL));
 
     const char *metodos[3] = {"contigua", "enlazada", "indexada"};
 
     printf("Disco de %d MB dividido en %d bloques de %d KB\n", disco.tamano, disco.nro_bloques, disco.tamano_bloques);
     printf("Metodo de asignacion: %s\n", metodos[disco.metodo_asignacion]);
-    printf("Archivos entre %d KB y %d KB\n", p.rango_min_kb, p.rango_max_kb);
+    printf("Archivos entre %d KB y %d KB\n", param.rango_min_kb, param.rango_max_kb);
 
-    // falta la simulacion
+    inicio = time(NULL);
+
+    pthread_t creador, eliminador, accesos;
+
+    if (pthread_create(&creador, NULL, hiloCreador, NULL) != 0 ||
+        pthread_create(&eliminador, NULL, hiloEliminador, NULL) != 0 ||
+        pthread_create(&accesos, NULL, hiloAccesos, NULL) != 0){
+
+        fprintf(stderr, "Error: no se pudieron crear los hilos\n");
+        liberarDisco(&disco);
+        return 1;
+    }
+
+    pthread_join(creador, NULL);
+    pthread_join(eliminador, NULL);
+    pthread_join(accesos, NULL);
+
+    mostrarEstadisticas(&disco, &est);
 
     liberarDisco(&disco);
 

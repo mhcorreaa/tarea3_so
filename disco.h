@@ -5,7 +5,7 @@
 #define enlazada 1
 #define indexada 2 
 
-#define tamano_puntero 4 // 4B para los punteros en asignacion indexada
+#define tamano_puntero 4 // 4B para los punteros en asignacion enlazada e indexada
 
 #define ocupado 1
 #define libre 0

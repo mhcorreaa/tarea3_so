@@ -530,6 +530,7 @@ static int accederPosicion(struct Disco *d, struct Estadisticas *e){ //busca el 
     int logico = 0;   //numero de bloque dentro del archivo
     int fisico = -1;  //bloque real en el disco
     int accesos = 0;
+    int *recorrido = NULL; //bloques leidos en enlazada, para mostrar el camino
 
     if (d->metodo_asignacion == contigua){
 
@@ -545,10 +546,16 @@ static int accederPosicion(struct Disco *d, struct Estadisticas *e){ //busca el 
         fisico = a->base;
         accesos = 1;
 
+        recorrido = malloc(sizeof(int) * (logico + 1)); //un espacio por cada bloque que se lee
+
+        if (recorrido != NULL) recorrido[0] = fisico;
+
         for (int i = 0; i < logico; i++){
 
             fisico = d->bloque[fisico].id_sig_bloque;
             accesos++;
+
+            if (recorrido != NULL) recorrido[i + 1] = fisico;
         }
     }
     else{
@@ -564,6 +571,20 @@ static int accederPosicion(struct Disco *d, struct Estadisticas *e){ //busca el 
 
     printf("Acceso al archivo %d en la posicion %lld B (bloque logico %d): bloque fisico %d, %d acceso(s)\n",
         a->id, posicion, logico, fisico, accesos);
+
+    if (recorrido != NULL){ //solo en enlazada
+
+        printf("Recorrido de la cadena: ");
+
+        for (int i = 0; i < accesos; i++){
+
+            if (i > 0) printf(" -> ");
+            printf("%d", recorrido[i]);
+        }
+
+        printf("\n");
+        free(recorrido);
+    }
 
     return 1;
 }
@@ -609,7 +630,7 @@ static double medirFragmentacion(struct Disco *d, struct Estadisticas *e){ //por
     }
     else{
 
-        printf("Fragmentacion externa: 0.00%% (no aplica, cualquier bloque libre sirve; %d huecos libres, %d libres en total)\n",
+        printf("Fragmentacion externa: 0.00%% (no aplica, %d huecos libres, %d libres en total)\n",
             huecos, d->num_libres);
     }
 

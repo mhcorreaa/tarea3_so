@@ -568,7 +568,7 @@ static int accederPosicion(struct Disco *d, struct Estadisticas *e){ //busca el 
     return 1;
 }
 
-static double medirFragmentacion(struct Disco *d, struct Estadisticas *e){ //porcentaje de espacio libre que queda fuera del hueco mas grande
+static double medirFragmentacion(struct Disco *d, struct Estadisticas *e){ //porcentaje de espacio libre que queda fuera del hueco mas grande (solo contigua)
 
     int huecos = 0;
     int mayor = 0;
@@ -591,7 +591,8 @@ static double medirFragmentacion(struct Disco *d, struct Estadisticas *e){ //por
 
     double frag = 0.0;
 
-    if (d->num_libres > 0){
+    //en enlazada e indexada sirve cualquier bloque libre, asi que la fragmentacion externa siempre es 0
+    if (d->metodo_asignacion == contigua && d->num_libres > 0){
 
         frag = (double)(d->num_libres - mayor) / d->num_libres * 100.0;
     }
@@ -601,8 +602,16 @@ static double medirFragmentacion(struct Disco *d, struct Estadisticas *e){ //por
 
     if (frag > e->max_fragmentacion) e->max_fragmentacion = frag;
 
-    printf("Fragmentacion externa: %.2f%% (%d huecos libres, el mayor de %d bloques, %d libres en total)\n",
-        frag, huecos, mayor, d->num_libres);
+    if (d->metodo_asignacion == contigua){
+
+        printf("Fragmentacion externa: %.2f%% (%d huecos libres, el mayor de %d bloques, %d libres en total)\n",
+            frag, huecos, mayor, d->num_libres);
+    }
+    else{
+
+        printf("Fragmentacion externa: 0.00%% (no aplica, cualquier bloque libre sirve; %d huecos libres, %d libres en total)\n",
+            huecos, d->num_libres);
+    }
 
     return frag;
 }
